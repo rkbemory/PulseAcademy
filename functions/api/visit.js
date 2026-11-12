@@ -39,6 +39,10 @@ const L_VIEWS = "totalViews";
    along with the rest of the blob. */
 const WRITE_BUDGET = 600;
 
+/* Plain page views are counted 1-in-N to keep writes far below the budget.
+   N=5 turns ~1,700 views/day into ~340 writes instead of ~1,700. */
+const VIEW_SAMPLE = 5;
+
 const ALLOW_ORIGINS = ["https://pulsefornurses.com", "https://www.pulsefornurses.com"];
 
 function corsHeaders(origin) {
@@ -120,14 +124,25 @@ export async function onRequest(context) {
     // Only our own pages, driven by a real browser, may increment the counter,
     // and only while this counter is still inside its own daily write budget.
     const wantsWrite = (action === "view" || action === "increment");
-    const mayWrite = wantsWrite && isOwnSite(request) && !isBot(request) && writes < WRITE_BUDGET;
-    const bumpDaily = mayWrite && (action === "increment" || daily1);
+    const eligible = wantsWrite && isOwnSite(request) && !isBot(request) && writes < WRITE_BUDGET;
+    const bumpDaily = eligible && (action === "increment" || daily1);
 
-    if (mayWrite) {
-      views += 1;
+    /* A first-visit-of-day is rare (one per browser per day, tens per day) so it
+       is counted exactly. A plain page view is common — at ~120 views/hour a
+       write-per-view burns the whole daily budget and the counter freezes for
+       the rest of the day, which is what it used to do. So plain views are
+       SAMPLED: write once every VIEW_SAMPLE requests and add VIEW_SAMPLE. The
+       expected value is identical (1/N chance of +N), the total stays accurate
+       over a day, and writes drop by the same factor. The visible number simply
+       climbs in small steps instead of one at a time. */
+    const sampledView = eligible && !bumpDaily;
+    const doWrite = bumpDaily || (sampledView && Math.random() < 1 / VIEW_SAMPLE);
+
+    if (doWrite) {
+      views += bumpDaily ? 1 : VIEW_SAMPLE;
       if (bumpDaily) { total += 1; todayCount += 1; }
       writes += 1;
-      // ONE write per counted visit. A failure here (e.g. the daily free-tier
+      // ONE write per counted event. A failure here (e.g. the daily free-tier
       // write quota) must never surface as an error: the numbers simply hold
       // until the quota resets, and every other endpoint stays healthy.
       try {
@@ -136,7 +151,7 @@ export async function onRequest(context) {
     }
 
     return new Response(
-      JSON.stringify({ total: total, today: todayCount, views: views, action: action, serverDate: today }),
+      JSON.stringify({ total: total, today: todayCount, views: views, action: action, serverDate: today, w: writes }),
       { status: 200, headers }
     );
   } catch (err) {
