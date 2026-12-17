@@ -36,13 +36,21 @@ jobs:
       - name: Ask Pulse answers a real question
         run: |
           # The status endpoint is NOT enough — it returns before rate limiting.
-          body=$(curl -s --max-time 60 -w '\n%{http_code}' \
-            -X POST "https://pulsefornurses.com/api/ask" \
-            -H "Origin: https://pulsefornurses.com" \
-            -H "Content-Type: application/json" \
-            -d '{"messages":[{"role":"user","text":"What is a normal adult resting heart rate?"}]}')
-          code=$(echo "$body" | tail -n1)
-          json=$(echo "$body" | sed '$d')
+          # One retry after 30s: Cloudflare now and then answers a single request
+          # with a bare "error code: 502" or "1101" that is gone seconds later
+          # (3 false alarms in Dec 2026). A real outage fails both attempts.
+          for attempt in 1 2; do
+            body=$(curl -s --max-time 60 -w '\n%{http_code}' \
+              -X POST "https://pulsefornurses.com/api/ask" \
+              -H "Origin: https://pulsefornurses.com" \
+              -H "Content-Type: application/json" \
+              -d '{"messages":[{"role":"user","text":"What is a normal adult resting heart rate?"}]}') || true
+            code=$(echo "$body" | tail -n1)
+            json=$(echo "$body" | sed '$d')
+            if [ "$code" = "200" ]; then break; fi
+            echo "attempt $attempt: HTTP $code — $(echo "$json" | head -c 200)"
+            if [ "$attempt" = 1 ]; then sleep 30; fi
+          done
           echo "HTTP $code"
           if [ "$code" != "200" ]; then
             echo "::error::Ask Pulse POST returned HTTP $code — the AI tutor is DOWN for every user."
@@ -56,12 +64,18 @@ jobs:
 
       - name: IELTS writing evaluator scores an essay
         run: |
-          body=$(curl -s --max-time 90 -w '\n%{http_code}' \
-            -X POST "https://pulsefornurses.com/api/ielts-eval" \
-            -H "Origin: https://pulsefornurses.com" \
-            -H "Content-Type: application/json" \
-            -d '{"task":"t2","prompt":"Some people think nurses should be paid more. Discuss.","essay":"Nursing is one of the most demanding professions in modern healthcare, and the question of pay is a serious one. In my view nurses deserve substantially higher remuneration. They carry direct responsibility for patient safety, and a single lapse of judgement during a medication round can cost a life. They also work unsocial hours, including nights and weekends, which imposes a real cost on family life and long term health. The shortage of qualified nurses in many countries is itself evidence that current salaries fail to attract and retain enough staff. On the other hand, teachers and paramedics also perform demanding and socially vital work, so a blanket rule would be hard to justify. A better approach is to benchmark pay against training length, risk and responsibility, on which basis nurses would rise considerably."}')
-          code=$(echo "$body" | tail -n1)
+          # Same single retry as Ask Pulse above (transient Cloudflare 502/1101).
+          for attempt in 1 2; do
+            body=$(curl -s --max-time 90 -w '\n%{http_code}' \
+              -X POST "https://pulsefornurses.com/api/ielts-eval" \
+              -H "Origin: https://pulsefornurses.com" \
+              -H "Content-Type: application/json" \
+              -d '{"task":"t2","prompt":"Some people think nurses should be paid more. Discuss.","essay":"Nursing is one of the most demanding professions in modern healthcare, and the question of pay is a serious one. In my view nurses deserve substantially higher remuneration. They carry direct responsibility for patient safety, and a single lapse of judgement during a medication round can cost a life. They also work unsocial hours, including nights and weekends, which imposes a real cost on family life and long term health. The shortage of qualified nurses in many countries is itself evidence that current salaries fail to attract and retain enough staff. On the other hand, teachers and paramedics also perform demanding and socially vital work, so a blanket rule would be hard to justify. A better approach is to benchmark pay against training length, risk and responsibility, on which basis nurses would rise considerably."}') || true
+            code=$(echo "$body" | tail -n1)
+            if [ "$code" = "200" ]; then break; fi
+            echo "attempt $attempt: HTTP $code — $(echo "$body" | sed '$d' | head -c 200)"
+            if [ "$attempt" = 1 ]; then sleep 30; fi
+          done
           echo "HTTP $code"
           if [ "$code" != "200" ]; then
             echo "::error::IELTS writing evaluator returned HTTP $code — free AI band scoring is DOWN."

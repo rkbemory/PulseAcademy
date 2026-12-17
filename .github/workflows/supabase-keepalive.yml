@@ -33,10 +33,16 @@ jobs:
         run: |
           URL="https://kggkdxfszgougikcjhzn.supabase.co/rest/v1/learning_progress?select=key&limit=1"
           KEY="sb_publishable_3ktqBX14e6B4Pi70vZxWEw_564oRbMf"
+          # curl already prints "000" through -w when it cannot connect, so the
+          # old `|| echo "000"` inside $(...) produced "000000". That never
+          # matched the check below, and this job stayed green for 12 days
+          # (Dec 2026) while the project was paused. Capture first, then
+          # fall back only if nothing was printed.
           code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 30 \
             -H "apikey: $KEY" \
             -H "Authorization: Bearer $KEY" \
-            "$URL" || echo "000")
+            "$URL") || true
+          code=${code:-000}
           echo "Supabase REST responded with HTTP $code"
           if [ "$code" = "000" ]; then
             echo "::error::Supabase project is UNREACHABLE (almost certainly paused)."
